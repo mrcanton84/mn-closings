@@ -57,7 +57,7 @@ h1{font-size:20px;line-height:1.2;margin:0 0 6px}
   <div id="days" role="group" aria-label="Day shown"></div>
   <div id="warn" role="status"></div>
   <div id="legend"></div>
-    <details id="about">
+  <details id="about">
     <style>
       #about{margin:10px 16px 0;font-size:14px}
       #about summary{cursor:pointer;font-weight:600;padding:4px 0}
@@ -68,17 +68,6 @@ h1{font-size:20px;line-height:1.2;margin:0 0 6px}
     <p>Closings come from FOX 9's list and planned days off come from school calendars, so things can be late, missing or just plain wrong. Green means nothing has been reported, not that school is definitely on.</p>
     <p>Before you roll over and go back to sleep, please check your school district's website.</p>
     <p>And if you do have the day off, get outside and enjoy the magic of a Minnesota snow day!</p>
-  </details>
-    <details id="about">
-    <style>
-      #about{margin:10px 16px 0;font-size:14px}
-      #about summary{cursor:pointer;font-weight:600;padding:4px 0}
-      #about p{margin:6px 0 8px;color:var(--dim)}
-    </style>
-    <summary>About this map</summary>
-    <p>This is the "official-unofficial" map of Minnesota school closings, with a heavy emphasis on <strong>unofficial</strong>. It's a geeky passion project, made purely for fun.</p>
-    <p>Closings come from FOX 9's list and planned days off come from school calendars, so things can be late, missing or just plain wrong. Green means nothing has been reported, not that school is definitely on.</p>
-    <p>Before you roll over and go back to sleep, please check your school district's website.</p>
   </details>
   <input id="q" type="search" placeholder="Find a district" aria-label="Find a district">
   <div id="list"></div>
@@ -236,6 +225,7 @@ async function start() {
   } catch (e) { $('msg').textContent = 'District boundaries could not be loaded. The list still works.'; }
   render();
   setInterval(refresh, 5 * 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 }
 start();
 </script>
