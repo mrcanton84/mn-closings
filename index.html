@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="School closings, late starts and planned days off for every public school district in Minnesota.">
+<title>Minnesota School Closings Map</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+:root{--ink:#17242e;--dim:#54636e;--line:#d5dde2;--bg:#fff;--closed:#b3202a;--elearning:#6b4fa8;--late:#f2b705;--early:#e07a1f;--activities:#3f83b5;--other:#3d474f;--planned:#a9b8c6;--open:#cfe5d3}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{display:grid;grid-template-columns:340px 1fr;font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+#side{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)}
+header{padding:16px 16px 12px}
+h1{font-size:20px;line-height:1.2;margin:0 0 6px}
+#asof{color:var(--dim);font-size:13px}
+#days{display:flex;margin:0 16px 12px;border:1px solid #9aa8b1;border-radius:6px;overflow:hidden}
+#days button{flex:1;border:0;background:#fff;padding:8px 6px;font:inherit;font-size:14px;color:inherit;cursor:pointer}
+#days button+button{border-left:1px solid #9aa8b1}
+#days button[aria-pressed=true]{background:#17242e;color:#fff;font-weight:600}
+#warn{display:none;margin:0 16px 10px;padding:8px 10px;background:#fff3cd;border-radius:6px;font-size:13px}
+#legend{display:flex;flex-direction:column;padding:0 8px 8px;border-bottom:1px solid var(--line)}
+#legend button{display:flex;align-items:center;gap:10px;padding:6px 8px;border:0;background:none;font:inherit;color:inherit;text-align:left;border-radius:6px;cursor:pointer}
+#legend button:hover{background:#f1f4f6}
+#legend button[aria-pressed=false]{opacity:.4}
+#legend b{margin-left:auto;font-variant-numeric:tabular-nums}
+.sw{width:16px;height:16px;border-radius:3px;border:1px solid rgba(0,0,0,.25);flex:none}
+#q{margin:12px 16px 8px;padding:9px 10px;border:1px solid #9aa8b1;border-radius:6px;font:inherit}
+#list{overflow:auto;flex:1;padding:0 8px 12px;min-height:0}
+#list button{display:flex;gap:10px;width:100%;padding:8px;border:0;background:none;font:inherit;color:inherit;text-align:left;border-radius:6px;cursor:pointer}
+#list button:hover{background:#f1f4f6}
+#list .sw{margin-top:3px}
+#list small,#list .row small{display:block;color:var(--dim);font-size:13px}
+#list h2{font-size:13px;margin:14px 8px 4px;color:var(--dim)}
+#list .row{padding:6px 8px 6px 34px}
+#list p{margin:8px;color:var(--dim)}
+#mapwrap{position:relative;min-height:0}
+#map{position:absolute;inset:0;background:#e9eef1}
+#views{position:absolute;top:10px;right:10px;z-index:1000;display:flex;background:#fff;border-radius:6px;box-shadow:0 1px 4px rgba(0,0,0,.35);overflow:hidden}
+#views button{border:0;background:none;padding:8px 12px;font:inherit;font-size:14px;cursor:pointer}
+#views button+button{border-left:1px solid var(--line)}
+#views button:hover{background:#f1f4f6}
+#msg{position:absolute;inset:0;z-index:900;display:grid;place-items:center;padding:20px;text-align:center;pointer-events:none}
+.dl span{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;font:600 12px/1 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#2b3a44}
+.dl.inv span{color:#fff}
+.leaflet-popup-content{font:14px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.leaflet-popup-content b{font-size:15px}
+:focus-visible{outline:2px solid #1766b3;outline-offset:1px}
+@media(max-width:760px){body{grid-template-columns:1fr;grid-template-rows:55% 45%}#side{order:2;border-right:0;border-top:1px solid var(--line);overflow:auto;display:block}#list{overflow:visible}#q{width:calc(100% - 32px)}#legend{flex-direction:row;flex-wrap:wrap}#legend button{gap:6px;font-size:13px}#legend b{margin:0}header{padding:12px 16px 8px}}
+</style>
+</head>
+<body>
+<aside id="side">
+  <header><h1>Minnesota School Closings Map</h1><div id="asof">Loading closings…</div></header>
+  <div id="days" role="group" aria-label="Day shown"></div>
+  <div id="warn" role="status"></div>
+  <div id="legend"></div>
+  <input id="q" type="search" placeholder="Find a district" aria-label="Find a district">
+  <div id="list"></div>
+</aside>
+<main id="mapwrap">
+  <div id="map"></div>
+  <div id="views"><button data-v="state">Statewide</button><button data-v="metro">Twin Cities</button><button data-v="stma">STMA area</button></div>
+  <div id="msg">Loading district boundaries…</div>
+</main>
+<script>
+const KINDS = {closed:'Closed', elearning:'E-learning day', late:'Late start', early:'Early dismissal',
+  activities:'Activities canceled', other:'Other notice', planned:'Planned day off', open:'No alert reported'};
+const COLOR = k => getComputedStyle(document.documentElement).getPropertyValue('--' + k).trim();
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+
+// Your Apps Script web app link. If you ever make a brand new deployment, change it here.
+const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbys7pQfcDrO-a8mz_ozio0T9uHIpbtcbrMaWc1Cb68NYlmn-RnetKI84sx9tnQCSzMfRA/exec';
+
+const BOUNDARY_URL = 'https://arcgis.metc.state.mn.us/arcgis/rest/services/LPH/Administrative_GDRS/FeatureServer/1/query' +
+  '?where=1%3D1&outFields=SDTYPE,SDNUMBER,PREFNAME,SHORTNAME,WEB_URL&outSR=4326&maxAllowableOffset=0.0008&geometryPrecision=4&f=geojson';
+
+// "omit" leaves the visitor's Google sign-in out of it, which avoids Google's multiple-account error.
+async function getJson(url) {
+  const r = await fetch(url, {credentials:'omit'});
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+function tidy(g) {
+  if (!g.features || g.features.length < 300) throw new Error('Incomplete boundaries');
+  return {type:'FeatureCollection', features:g.features.filter(f => f.geometry).map(f => { const p = f.properties;
+    return {type:'Feature', id:p.SDTYPE + '-' + p.SDNUMBER, geometry:f.geometry,
+      properties:{name:p.PREFNAME, short:p.SHORTNAME || p.PREFNAME, web:p.WEB_URL || ''}}; })};
+}
+// Boundaries change about once a year, so the browser keeps a copy for 30 days.
+async function loadGeo() {
+  const KEY = 'mn-closings-boundaries-1';
+  try { const c = JSON.parse(localStorage.getItem(KEY)); if (c && Date.now() - c.at < 30 * 864e5) return c.geo; } catch (e) {}
+  let geo;
+  try { geo = tidy(await getJson(BOUNDARY_URL)); }
+  catch (e) { geo = await getJson(SCRIPT_URL + '?data=boundaries'); }
+  try { localStorage.setItem(KEY, JSON.stringify({at:Date.now(), geo})); } catch (e) {}
+  return geo;
+}
+const loadStatus = () => getJson(SCRIPT_URL + '?data=status&t=' + Date.now());
+
+const map = L.map('map', {zoomControl:true, minZoom:4, zoomSnap:0.25}).setView([46.3, -94.4], 6);
+map.setMaxZoom(13);
+map.attributionControl.addAttribution('Boundaries: MN Dept. of Education, Metropolitan Council');
+const VIEWS = {state:[[43.45,-97.3],[49.4,-89.45]], metro:[[44.55,-93.95],[45.35,-92.7]], stma:[[44.95,-94.15],[45.62,-93.2]]};
+document.querySelectorAll('#views button').forEach(b => b.onclick = () => map.fitBounds(VIEWS[b.dataset.v]));
+map.fitBounds(VIEWS.state);
+
+// Names appear only where the district is big enough on screen to hold them.
+const labels = L.layerGroup().addTo(map);
+function drawLabels() {
+  labels.clearLayers();
+  const view = map.getBounds();
+  Object.values(byId).forEach(l => {
+    if (!view.intersects(l.getBounds())) return;
+    const g = l.feature.geometry, polys = g.type === 'Polygon' ? [g.coordinates] : g.coordinates;
+    const box = polys.map(c => L.latLngBounds(c[0].map(q => [q[1], q[0]])))
+      .sort((a, b) => (b.getEast() - b.getWest()) * (b.getNorth() - b.getSouth()) - (a.getEast() - a.getWest()) * (a.getNorth() - a.getSouth()))[0];
+    const a = map.latLngToContainerPoint(box.getNorthWest()), b = map.latLngToContainerPoint(box.getSouthEast());
+    const name = l.feature.properties.short;
+    if (b.x - a.x < name.length * 7 + 10 || b.y - a.y < 22) return;
+    labels.addLayer(L.marker(box.getCenter(), {interactive:false, keyboard:false,
+      icon:L.divIcon({className:'dl' + (kindOf(l.feature.id) === 'closed' || kindOf(l.feature.id) === 'elearning' ? ' inv' : ''), html:'<span>' + esc(name) + '</span>', iconSize:[0, 0]})}));
+  });
+}
+map.on('moveend', drawLabels);
+
+let data = {days:[]}, pick = 0, status = {districts:{}, unmatched:[]}, layer, byId = {}, hidden = new Set();
+const known = () => data.days.length > 0; // false until closings have loaded at least once
+const kindOf = id => (status.districts[id] || {}).status || 'open';
+const style = f => { const k = kindOf(f.id), off = hidden.has(k);
+  return {fillColor:COLOR(k), fillOpacity:!known() ? 0 : off ? 0.04 : k === 'open' ? 0.55 : 0.85, color:'#5b6b75', weight:off ? 0.4 : 0.8}; };
+
+function popup(f) {
+  const d = status.districts[f.id], p = f.properties;
+  const web = /^https?:\/\//i.test(p.web) ? p.web : p.web ? 'https://' + p.web : '';
+  return '<b>' + esc(p.name) + '</b><br>' + (d ? '<strong>' + esc(KINDS[d.status]) + '</strong><br>' + esc(d.text) +
+    '<br><small>' + (d.alert ? esc(status.source) + ' also lists: ' + esc(d.alert) : d.status === 'planned' ? 'From the days off calendar' : d.manual ? 'Entered by hand' : 'Listed by ' + esc(status.source) + (d.assumed ? '. No date was given, so this day is assumed.' : '')) + '</small>'
+    : !known() ? 'Closings have not loaded, so this district’s status is unknown.' : 'No alert reported. Check with the district to confirm.') +
+    (web ? '<br><a target="_blank" rel="noopener" href="' + esc(web) + '">District website</a>' : '');
+}
+function dayName(iso, i) {
+  const d = new Date(iso + 'T12:00:00');
+  if (i === 0) return 'Today';
+  return d.toLocaleDateString('en-US', {weekday:'short', month:'short', day:'numeric'});
+}
+function choose(i) {
+  pick = i;
+  status = Object.assign({}, data, data.days[i] || {districts:{}, unmatched:[]});
+  render();
+}
+function render() {
+  $('days').innerHTML = data.days.map((d, i) => {
+    const n = Object.values(d.districts).filter(x => x.status !== 'planned').length;
+    return '<button data-i="' + i + '" aria-pressed="' + (i === pick) + '">' + esc(dayName(d.date, i)) + (n ? ' (' + n + ')' : '') + '</button>'; }).join('');
+  document.querySelectorAll('#days button').forEach(b => b.onclick = () => choose(Number(b.dataset.i)));
+  if (layer) { layer.setStyle(style); drawLabels(); }
+  const count = {}; Object.keys(KINDS).forEach(k => count[k] = 0);
+  Object.values(status.districts).forEach(d => count[d.status]++);
+  count.open = !known() ? 0 : Math.max(0, Object.keys(byId).length - Object.keys(status.districts).length);
+  $('legend').innerHTML = Object.keys(KINDS).filter(k => count[k] || ['closed','late','elearning','planned','open'].includes(k)).map(k =>
+    '<button data-k="' + k + '" aria-pressed="' + !hidden.has(k) + '"><span class="sw" style="background:var(--' + k + ')"></span>' +
+    KINDS[k] + '<b>' + count[k] + '</b></button>').join('');
+  document.querySelectorAll('#legend button').forEach(b => b.onclick = () => {
+    hidden.has(b.dataset.k) ? hidden.delete(b.dataset.k) : hidden.add(b.dataset.k); render(); });
+
+  const checked = status.checkedAt ? new Date(status.checkedAt) : null;
+  $('asof').textContent = !known() ? (data.error ? 'Closings unavailable' : 'Loading closings…') : (status.sourceUpdated ? status.source + ' list: ' + status.sourceUpdated.toLowerCase().replace(/^./, c => c.toUpperCase()).replace(/\b(mon|tues|wednes|thurs|fri|satur|sun)day|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/g, m => m[0].toUpperCase() + m.slice(1)).replace(/ ([ap]m)$/, m => m.toUpperCase()) : '') +
+    (checked ? '. Checked ' + checked.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'}) : '');
+  const stale = checked && Date.now() - checked > 45 * 60000;
+  const warn = !known() ? (data.error ? 'Closings could not be loaded. Reload the page to try again.' : '')
+    : status.error || stale ? 'New closings could not be loaded, so this list may be out of date.'
+    : !checked ? 'No closings have been loaded yet.' : '';
+  $('warn').textContent = warn; $('warn').style.display = warn ? 'block' : 'none';
+  renderList();
+}
+function renderList() {
+  const q = $('q').value.trim().toLowerCase(), order = Object.keys(KINDS);
+  let ids = q ? Object.keys(byId).filter(id => (byId[id].feature.properties.name + ' ' + byId[id].feature.properties.short).toLowerCase().includes(q))
+    : Object.keys(status.districts).filter(id => kindOf(id) !== 'planned' && !hidden.has(kindOf(id)));
+  const nm = id => byId[id] ? byId[id].feature.properties.short : status.districts[id].name;
+  ids.sort((a, b) => order.indexOf(kindOf(a)) - order.indexOf(kindOf(b)) || nm(a).localeCompare(nm(b)));
+  const off = Object.values(status.districts).filter(d => d.status === 'planned').length;
+  const other = (status.unmatched || []).filter(u => !q || u.name.toLowerCase().includes(q));
+  $('list').innerHTML = (ids.map(id => { const d = status.districts[id];
+    return '<button data-id="' + esc(id) + '"><span class="sw" style="background:var(--' + kindOf(id) + ')"></span><span>' + esc(nm(id)) +
+      '<small>' + esc(d ? d.text : known() ? KINDS.open : 'Status unknown') + '</small></span></button>'; }).join('') ||
+    '<p>' + (q ? 'No district matches that name.' : !known() ? (data.error ? 'Closings are unavailable right now.' : 'Loading closings…') : (pick ? 'No district alerts for this day yet.' : 'No district alerts to show.')) + '</p>') +
+    (off && !q ? '<p>' + off + (off === 1 ? ' district has' : ' districts have') + ' a planned day off. Search or click the map for details.</p>' : '') +
+    (other.length ? '<h2>Also listed, not on the map</h2>' + other.map(u => '<div class="row">' + esc(u.name) + '<small>' + esc(u.text) + '</small></div>').join('') : '');
+  document.querySelectorAll('#list button').forEach(b => b.onclick = () => { const l = byId[b.dataset.id];
+    if (l) { map.fitBounds(l.getBounds(), {maxZoom:10, animate:false}); l.openPopup(); } });
+}
+$('q').oninput = renderList;
+
+async function refresh() {
+  try { const d = await loadStatus(); if (!d.days || !d.days.length) throw new Error('No data'); data = d; }
+  catch (e) { data.error = String(e); }
+  choose(pick);
+}
+async function start() {
+  refresh();
+  try {
+    const geo = await loadGeo();
+    layer = L.geoJSON(geo, {style, onEachFeature:(f, l) => { byId[f.id] = l;
+      l.bindPopup(() => popup(f));
+      l.bindTooltip(() => esc(f.properties.short) + (known() ? ': ' + KINDS[kindOf(f.id)] : ''), {sticky:true});
+      l.on('mouseover', () => l.setStyle({weight:2.5})); l.on('mouseout', () => l.setStyle(style(f))); }}).addTo(map);
+    $('msg').remove();
+  } catch (e) { $('msg').textContent = 'District boundaries could not be loaded. The list still works.'; }
+  render();
+  setInterval(refresh, 5 * 60000);
+}
+start();
+</script>
+</body>
+</html>
