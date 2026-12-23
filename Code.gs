@@ -711,7 +711,12 @@ function readReports(rows, index) {
  * Returns { entries: [{ name, text }], skipped: [lines or out-of-state schools] }.
  */
 function parsePasted(lines, index, fallback) {
-  const raw = lines.map(l => cleanText(String(l)).replace(/^[\u2022*\u00b7-]\s*/, ''));
+  let raw = lines.map(l => cleanText(String(l)).replace(/^[\u2022*\u00b7-]\s*/, ''));
+  // A whole page pasted at once: keep what's between the search box and the footer links.
+  const top = raw.findIndex(l => /^search by name$/i.test(l));
+  if (top >= 0) raw = raw.slice(top + 1);
+  const end = raw.findIndex(l => /^(click here to |follow us on$|featured$|\u00a9)/i.test(l));
+  if (end > 0) raw = raw.slice(0, end);
   const all = raw.filter(String), entries = [], skipped = [];
   // WCCO: name, region, blank, type ("School"), blank, notice. The type is the one line every entry has.
   const region = /^(metro|twin cities|greater minnesota|minnesota|wisconsin|iowa|north dakota|south dakota|mn|wi|ia|nd|sd)$/i;
@@ -725,7 +730,8 @@ function parsePasted(lines, index, fallback) {
     const gap = !raw[p];
     while (p >= 0 && !raw[p]) p--;
     // The region is sometimes missing; then the name sits directly above the type.
-    const has = p > 0 && (gap || region.test(raw[p])), name = has ? p - 1 : p;
+    // A gap means the line above is a region, unless the line above that is clearly a notice or this is a known district.
+    const has = p > 0 && (region.test(raw[p]) || (gap && !!raw[p - 1] && !/\bclosed\b|cancel|delay/i.test(raw[p - 1]) && !findDistrict(raw[p], index))), name = has ? p - 1 : p;
     if (name >= 0 && raw[name]) at.push({ type: l, line: t, name: name, region: has ? raw[p] : '' });
   });
   if (at.length > 1 || (at.length && at[0].region)) {
