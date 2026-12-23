@@ -36,6 +36,8 @@ const DEFAULT_ALIASES = [
   ['Two Harbors', 'Lake Superior'], ['Norwood Young America', 'Central'],
   ['ROCORI Cold Spring', 'Rocori'], ['HLWW', 'Howard Lake-Waverly-Winsted'],
   ['DGF', 'Dilworth-Glyndon-Felton'], ['WHA', 'Walker-Hackensack-Akeley'], ['TCU', 'Tri-City United'],
+  ['Sartell', 'Sartell-St. Stephen'], ['Sauk Rapids', 'Sauk Rapids-Rice'], ['Prior Lake', 'Prior Lake-Savage'],
+  ['Howard Lake', 'Howard Lake-Waverly-Winsted'], ['Long Prairie', 'Long Prairie-Grey Eagle'],
   ['Waterville-Elysian-Morris', 'Waterville-Elysian-Morristown'] // as FOX 9 lists it
 ];
 
@@ -156,10 +158,19 @@ function getStatus() {
   const out = JSON.stringify({
     source: state.source, sourceUpdated: state.sourceUpdated, checkedAt: state.checkedAt, error: state.error,
     days: [today, nextSchoolDay(today)].map(d => Object.assign({ date: d },
-      applyOverrides(applyDaysOff(dayView(state.alerts || [], d), off, index, d), over, index, d)))
+      applyOverrides(applyDaysOff(noteHeld_(dayView(state.alerts || [], d)), off, index, d), over, index, d)))
   });
   try { cache.put('status', out, 120); } catch (e) { /* too large to cache: fine */ }
   return out;
+}
+
+function noteHeld_(view) {
+  Object.keys(view.districts).forEach(id => {
+    const d = view.districts[id];
+    if (d.held) d.text += '. Posted earlier today and no longer on the list.';
+    delete d.held;
+  });
+  return view;
 }
 
 /* ---------- Setup and refresh ---------- */
@@ -202,6 +213,7 @@ function setup() {
   }
   tab_(TABS.UNMATCHED, ['Listed name', 'Status text', 'Last seen']);
   tab_(TABS.HISTORY, ['Logged at', 'District ID', 'District', 'Status', 'Status text', 'For date']);
+  repairIds_();
 
   const ov = tab_(TABS.OVERRIDES);
   const rule = SpreadsheetApp.newDataValidation();
@@ -254,8 +266,8 @@ function refreshClosings() {
       const html = UrlFetchApp.fetch(CONFIG.FEED_URL).getContentText();
       mark('download FOX 9');
       const feed = parseFeed(html);
-      const alerts = datedAlerts(feed.entries, index, old.alerts || [], today_(),
-        Number(Utilities.formatDate(now, CONFIG.TZ, 'H')));
+      const today = today_(), hour = Number(Utilities.formatDate(now, CONFIG.TZ, 'H')), before = old.alerts || [];
+      const alerts = holdForToday(datedAlerts(feed.entries, index, before, today, hour), before, today, hour, now.getTime());
       state = {
         source: CONFIG.FEED_NAME, sourceUpdated: feed.updated, checkedAt: now.toISOString(),
         error: '', alerts: alerts
@@ -387,15 +399,16 @@ function readByOrder(html) {
 }
 
 function classify(text) {
-  const t = text.toLowerCase();
+  // "This is not a flex learning day" is not a flex learning day.
+  const t = text.toLowerCase().replace(/\b(not|isn't|no) (an? )?(e-?\s?learning|flex(ible)?( learning)?|distance learning|virtual|online|remote( learning)?)( day)?/g, ' ');
   const first = t.split(';')[0];
   const remote = /e-?\s?learning|distance learning|virtual|online|remote learning|flex(ible)? learning/;
-  if (/\bno (e-?\s?learning|distance learning|virtual|online)/.test(t) === false && remote.test(t)) return 'elearning';
+  if (remote.test(t)) return 'elearning';
   const one = s => {
     if (/activit|after.?school|athletic|practice|evening/.test(s) && /cancel|clos|postpone|\bno\b/.test(s)) return 'activities';
     if (/delay|late start|hours? late|starting (late|at)|opening (late|at)/.test(s)) return 'late';
     if (/early|dismiss|releas|clos\w* at \d/.test(s)) return 'early';
-    if (/clos|cancel|no school|no classes/.test(s)) return 'closed';
+    if (/clos|cancel|no school|no classes|snow day/.test(s)) return 'closed';
     return '';
   };
   return one(first) || one(t) || 'other';
@@ -487,18 +500,18 @@ function datesIn(text, today) {
 
 /**
  * Attaches a district and the day(s) each notice is for.
- * With no date given: before 3 PM it means today. If it first appears after 3 PM, school is already
- * out, so a closing or late start means the next school day.
+ * With no date given: in the morning it means today. If it first appears after noon, it's too late to
+ * call off today, so a closing or late start means the next school day.
  */
 function datedAlerts(entries, index, before, today, hour) {
   return entries.map(e => {
     const id = findDistrict(e.name, index), status = classify(e.text);
     let days = datesIn(e.text, today), assumed = false;
     if (!days.length) {
-      const last = before.filter(b => b.listed === e.name && (b.text === e.text || (!e.text && /^Listed with no/.test(b.text))))[0];
-      const wasToday = last && last.days.indexOf(today) >= 0;
+      // Already up for today, perhaps reworded since? Then it still means today.
+      const wasToday = before.some(b => b.listed === e.name && b.status === status && !b.held && b.days.indexOf(today) >= 0);
       const sameDayOnly = status === 'early' || status === 'activities';
-      const later = hour >= 15 && !wasToday && !sameDayOnly;
+      const later = hour >= 12 && !wasToday && !sameDayOnly;
       days = [later ? nextSchoolDay(today) : today];
       assumed = later;
     }
@@ -509,6 +522,27 @@ function datedAlerts(entries, index, before, today, hour) {
   });
 }
 
+/**
+ * The station starts clearing its list while the closing is still in effect. From 5 AM on, a notice for
+ * today stays on the map until midnight, marked as no longer listed. One that was up for under
+ * 30 minutes was probably a mistake, so it goes.
+ */
+function holdForToday(alerts, before, today, hour, nowMs) {
+  const since = {};
+  before.forEach(b => { if (b.since) since[b.listed + '|' + b.days.join()] = b.since; });
+  alerts.forEach(a => { a.since = since[a.listed + '|' + a.days.join()] || nowMs; });
+  if (hour < 5) return alerts;
+  const covered = {};
+  // "Evening activities canceled" adds to a morning closing. It doesn't replace it.
+  const minor = x => x.status === 'activities' || x.status === 'other';
+  alerts.forEach(a => {
+    if (a.id && a.days.indexOf(today) >= 0) covered[a.id] = covered[a.id] === 'main' || !minor(a) ? 'main' : 'minor';
+  });
+  const kept = before.filter(b => b.id && covered[b.id] !== 'main' && !(covered[b.id] && minor(b)) && b.days.indexOf(today) >= 0 &&
+    (b.held || !b.since || nowMs - b.since >= 30 * 60000));
+  return alerts.concat(kept.map(b => Object.assign({}, b, { days: [today], held: true })));
+}
+
 /** The alerts that apply on one day, in the shape the page draws. */
 function dayView(alerts, day) {
   const districts = {}, unmatched = [];
@@ -517,7 +551,7 @@ function dayView(alerts, day) {
     if (!a.id) { unmatched.push({ name: a.listed, text: a.text }); return; }
     const had = districts[a.id];
     if (!had || rank.indexOf(a.status) < rank.indexOf(had.status)) {
-      districts[a.id] = { name: a.name, status: a.status, text: a.text, assumed: a.assumed };
+      districts[a.id] = { name: a.name, status: a.status, text: a.text, assumed: a.assumed, held: a.held };
     }
   });
   return { districts: districts, unmatched: unmatched };
@@ -758,6 +792,13 @@ function logHistory_(before, after, now) {
   append_(TABS.HISTORY, rows);
 }
 
+/** Sheets reads an ID like 01-0011 as a date. Keep the column as text and put back any it changed. */
+function repairIds_() {
+  const sh = tab_(TABS.HISTORY), rows = readRows_(TABS.HISTORY), index = buildIndex_();
+  sh.getRange('B:B').setNumberFormat('@');
+  if (rows.length) sh.getRange(2, 2, rows.length, 1).setValues(rows.map(r => [findDistrict(r[2], index) || String(r[1])]));
+}
+
 /* ---------- Daily record ---------- */
 
 /**
@@ -769,7 +810,7 @@ function recordPastDays_(last, index) {
   const yesterday = addDays(today_(), -1);
   if (last >= yesterday) return last;
   const log = readRows_(TABS.HISTORY).filter(r => r[0] instanceof Date).map(r => ({
-    at: stamp_(r[0]), id: findDistrict(r[2], index), status: String(r[3]), text: String(r[4]),
+    at: stamp_(r[0]), ms: r[0].getTime(), id: findDistrict(r[2], index), status: String(r[3]), text: String(r[4]),
     day: dayKey_(r[5]) || dayKey_(r[0]) // the earliest rows had no "For date"
   })).filter(h => h.id);
   const oldest = addDays(yesterday, -13);
@@ -795,8 +836,13 @@ function dayRecord(day, log, off, over, index) {
   log.filter(h => h.day === day).forEach(h => { (seen[h.id] = seen[h.id] || []).push(h); });
   Object.keys(seen).forEach(id => {
     let steps = seen[id];
-    // Taken down before 5 AM means it was withdrawn. Later than that, the station is just tidying up.
-    steps.forEach((h, i) => { if (h.status === 'removed' && h.at < day + ' 05:00') steps = seen[id].slice(i + 1); });
+    // Taken down before 5 AM, or within 30 minutes, means it was withdrawn. Otherwise the station is just tidying up.
+    let up = 0;
+    steps.forEach((h, i) => {
+      if (h.status !== 'removed') { up = up || h.ms; return; }
+      if (h.at < day + ' 05:00' || h.ms - up < 30 * 60000) steps = seen[id].slice(i + 1);
+      up = 0;
+    });
     steps = steps.filter(h => h.status !== 'removed');
     if (!steps.length) return;
     // An evening "activities canceled" must not replace that morning's closing or late start.
