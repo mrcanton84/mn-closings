@@ -8,6 +8,10 @@ const CONFIG = {
   TZ: 'America/Chicago',
   FEED_NAME: 'FOX 9',
   FEED_URL: 'https://media.foxtv.com/kmsp/closings/closings.html',
+  // Second source. Change to true only after WCCO gives permission (its terms require it), then save.
+  WCCO_ALLOWED: false,
+  WCCO_NAME: 'WCCO',
+  WCCO_URL: 'https://assets1.cbsnewsstatic.com/Integrations/SchoolClosings/PRODUCTION/CBS/wcco/WCCOclosings-CBS.xml',
   BOUNDARY_URL: 'https://arcgis.metc.state.mn.us/arcgis/rest/services/LPH/Administrative_GDRS/FeatureServer/1/query',
   REFRESH_MINUTES: 5 // must be 1, 5, 10, 15 or 30
 };
@@ -228,7 +232,7 @@ function setup() {
     }));
   }
   tab_(TABS.UNMATCHED, ['Listed name', 'Status text', 'Last seen']);
-  tab_(TABS.HISTORY, ['Logged at', 'District ID', 'District', 'Status', 'Status text', 'For date']);
+  tab_(TABS.HISTORY, ['Logged at', 'District ID', 'District', 'Status', 'Status text', 'For date', 'Source']);
   repairIds_();
 
   const ov = tab_(TABS.OVERRIDES);
@@ -283,7 +287,21 @@ function refreshClosings() {
       mark('download FOX 9');
       const feed = parseFeed(html);
       const today = today_(), hour = Number(Utilities.formatDate(now, CONFIG.TZ, 'H')), before = old.alerts || [];
-      const alerts = holdForToday(datedAlerts(feed.entries, index, before, today, hour), before, today, hour, now.getTime());
+      const mine = src => before.filter(b => (b.source || CONFIG.FEED_NAME) === src);
+      let fresh = datedAlerts(feed.entries, index, mine(CONFIG.FEED_NAME), today, hour);
+      if (CONFIG.WCCO_ALLOWED) {
+        try {
+          const xml = UrlFetchApp.fetch(CONFIG.WCCO_URL).getContentText();
+          mark('download WCCO');
+          fresh = fresh.concat(datedAlerts(parseWcco(xml, stamp_(now)), index, mine(CONFIG.WCCO_NAME), today, hour)
+            .map(a => Object.assign(a, { source: CONFIG.WCCO_NAME })));
+        } catch (e) {
+          // FOX 9 still works, so keep WCCO's last good notices and carry on.
+          console.log('WCCO could not be read: ' + e.message);
+          fresh = fresh.concat(mine(CONFIG.WCCO_NAME).filter(b => !b.held));
+        }
+      }
+      const alerts = holdForToday(fresh, before, today, hour, now.getTime());
       state = {
         source: CONFIG.FEED_NAME, sourceUpdated: feed.updated, checkedAt: now.toISOString(),
         error: '', alerts: alerts
@@ -383,6 +401,21 @@ function readLabels(html) {
     const first = t => cleanText(t.split(/<\/font>|<\/td>/i)[0]);
     const name = first(halves[0]);
     if (name) out.push({ name: name, text: halves.length > 1 ? first(halves[1]) : '' });
+  });
+  return out;
+}
+
+/** WCCO's XML: one RECORD per place, with its own state, category and expiration time. now is 'yyyy-MM-dd HH:mm'. */
+function parseWcco(xml, now) {
+  if (!/<DATA>[\s\S]*<\/DATA>/.test(xml)) throw new Error('not the expected file');
+  const out = [];
+  xml.split('<RECORD>').slice(1).forEach(rec => {
+    const field = n => { const m = rec.match(new RegExp('<' + n + '>([\\s\\S]*?)</' + n + '>')); return m ? cleanText(m[1]) : ''; };
+    const state = field('STATE'), ends = field('EXPIRATION');
+    if (!/^school/i.test(field('FORCED_CATEGORY_NAME')) || (state && state !== 'MN') || /wisconsin/i.test(field('FORCED_COUNTY_NAME'))) return;
+    if (ends && ends.slice(0, 16) < now) return;
+    const name = field('FORCED_ORGANIZATION_NAME') || field('ORGANIZATION_NAME1');
+    if (name) out.push({ name: name, text: field('COMPLETE_STATUS') || field('STATUS_NAME1') });
   });
   return out;
 }
@@ -553,16 +586,17 @@ function datedAlerts(entries, index, before, today, hour) {
  */
 function holdForToday(alerts, before, today, hour, nowMs) {
   const since = {};
-  before.forEach(b => { if (b.since) since[b.listed + '|' + b.days.join()] = b.since; });
-  alerts.forEach(a => { a.since = since[a.listed + '|' + a.days.join()] || nowMs; });
+  before.forEach(b => { if (b.since) since[(b.source || '') + b.listed + '|' + b.days.join()] = b.since; });
+  alerts.forEach(a => { a.since = since[(a.source || '') + a.listed + '|' + a.days.join()] || nowMs; });
   if (hour < 5) return alerts;
-  const covered = {};
+  // Each station is judged on its own list: WCCO's milder notice must not erase a closing FOX 9 posted.
   // "Evening activities canceled" adds to a morning closing. It doesn't replace it.
-  const minor = x => x.status === 'activities' || x.status === 'other';
+  const covered = {}, minor = x => x.status === 'activities' || x.status === 'other';
+  const key = x => x.id + '|' + (x.source || '');
   alerts.forEach(a => {
-    if (a.id && a.days.indexOf(today) >= 0) covered[a.id] = covered[a.id] === 'main' || !minor(a) ? 'main' : 'minor';
+    if (a.id && a.days.indexOf(today) >= 0) covered[key(a)] = covered[key(a)] === 'main' || !minor(a) ? 'main' : 'minor';
   });
-  const kept = before.filter(b => b.id && covered[b.id] !== 'main' && !(covered[b.id] && minor(b)) && b.days.indexOf(today) >= 0 &&
+  const kept = before.filter(b => b.id && covered[key(b)] !== 'main' && !(covered[key(b)] && minor(b)) && b.days.indexOf(today) >= 0 &&
     (b.held || !b.since || nowMs - b.since >= 30 * 60000));
   return alerts.concat(kept.map(b => Object.assign({}, b, { days: [today], held: true })));
 }
@@ -916,11 +950,11 @@ function logHistory_(before, after, now) {
     const was = dayView(before, d).districts, is = dayView(after, d).districts;
     Object.keys(is).forEach(id => {
       if (!was[id] || was[id].status !== is[id].status || was[id].text !== is[id].text) {
-        rows.push([now, id, is[id].name, is[id].status, safe_(is[id].text), d]);
+        rows.push([now, id, is[id].name, is[id].status, safe_(is[id].text), d, is[id].source || CONFIG.FEED_NAME]);
       }
     });
     Object.keys(was).forEach(id => {
-      if (!is[id]) rows.push([now, id, was[id].name, 'removed', 'No longer listed', d]);
+      if (!is[id]) rows.push([now, id, was[id].name, 'removed', 'No longer listed', d, '']);
     });
   });
   append_(TABS.HISTORY, rows);
@@ -944,7 +978,7 @@ function recordPastDays_(last, index) {
   const yesterday = addDays(today_(), -1);
   if (last >= yesterday) return last;
   const log = readRows_(TABS.HISTORY).filter(r => r[0] instanceof Date).map(r => ({
-    at: stamp_(r[0]), ms: r[0].getTime(), id: findDistrict(r[2], index), status: String(r[3]), text: String(r[4]),
+    at: stamp_(r[0]), ms: r[0].getTime(), id: findDistrict(r[2], index), status: String(r[3]), text: String(r[4]), source: String(r[6] || ''),
     day: dayKey_(r[5]) || dayKey_(r[0]) // the earliest rows had no "For date"
   })).filter(h => h.id);
   const oldest = addDays(yesterday, -13);
@@ -983,7 +1017,7 @@ function dayRecord(day, log, off, over, index, reports) {
     // An evening "activities canceled" must not replace that morning's closing or late start.
     const big = steps.filter(h => main.indexOf(h.status) >= 0), end = (big.length ? big : steps).slice(-1)[0];
     const path = steps.map(h => label[h.status] || h.status).filter((x, i, a) => x !== a[i - 1]);
-    districts[id] = { name: index.info[id], status: end.status, text: end.text, path: path.length > 1 ? path.join(' > ') : '' };
+    districts[id] = { name: index.info[id], status: end.status, text: end.text, source: end.source, path: path.length > 1 ? path.join(' > ') : '' };
   });
   const extra = dayView(reports || [], day).districts, rank = main.concat('activities', 'other');
   Object.keys(extra).forEach(id => {
