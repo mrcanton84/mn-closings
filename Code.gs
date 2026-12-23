@@ -9,7 +9,7 @@ const CONFIG = {
   FEED_NAME: 'FOX 9',
   FEED_URL: 'https://media.foxtv.com/kmsp/closings/closings.html',
   // Second source. Change to true only after WCCO gives permission (its terms require it), then save.
-  WCCO_ALLOWED: false,
+  WCCO_ALLOWED: true,
   WCCO_NAME: 'WCCO',
   WCCO_URL: 'https://assets1.cbsnewsstatic.com/Integrations/SchoolClosings/PRODUCTION/CBS/wcco/WCCOclosings-CBS.xml',
   BOUNDARY_URL: 'https://arcgis.metc.state.mn.us/arcgis/rest/services/LPH/Administrative_GDRS/FeatureServer/1/query',
