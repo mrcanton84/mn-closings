@@ -1,6 +1,6 @@
 # Minnesota School Closings Map
 
-**Live map:** https://mrcanton84.github.io/mn-closings/
+**Live map:** https://closings.snowdayprojects.com
 
 An "official-unofficial" map of school closings, late starts and planned days off for every public school district in Minnesota. Each district is drawn with its real boundary. It's a passion project, made for fun. Always confirm with your school district.
 
