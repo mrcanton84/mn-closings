@@ -35,7 +35,8 @@ const DEFAULT_ALIASES = [
   ['Janesville-Waldorf-Pemberton', 'Janesville-Waldorf-Pemberton'], ['JWP', 'Janesville-Waldorf-Pemberton'],
   ['Two Harbors', 'Lake Superior'], ['Norwood Young America', 'Central'],
   ['ROCORI Cold Spring', 'Rocori'], ['HLWW', 'Howard Lake-Waverly-Winsted'],
-  ['DGF', 'Dilworth-Glyndon-Felton'], ['WHA', 'Walker-Hackensack-Akeley'], ['TCU', 'Tri-City United']
+  ['DGF', 'Dilworth-Glyndon-Felton'], ['WHA', 'Walker-Hackensack-Akeley'], ['TCU', 'Tri-City United'],
+  ['Waterville-Elysian-Morris', 'Waterville-Elysian-Morristown'] // as FOX 9 lists it
 ];
 
 // Winter break 2026-27, first and last day off, used to fill the Days off tab the first time.
@@ -331,18 +332,31 @@ function cleanText(html) {
 
 const STATUS_START = /^(closed|closing (early|at|\d)|delayed|delay\b|\d+(\.\d+)?[\s-]*(hours?|hrs?|minutes?|mins?)[\s-]*(late|delay)|(two|one)[\s-]hours? (late|delay)|late start|opening (late|at)|early (dismiss|releas|clos)|dismiss|e-?\s?learning|distance learning|virtual|remote learning|no (school|classes)|cancel|(evening|after.?school|all) .*cancel|activities)/i;
 
-/** Reads the station's list. Tries table rows first, then falls back to the order of the text. */
+/** Reads the station's list by its own labels. The other two readers are backups in case the page changes. */
 function parseFeed(html) {
   html = html.replace(/<!--[\s\S]*?-->/g, ' ');
   const plain = cleanText(html);
   const stamp = plain.match(/updated\s+[a-z]+,?\s+[a-z]+\.?\s+\d{1,2}(?:,?\s+\d{4})?\s+at\s+\d{1,2}:\d{2}\s*[ap]\.?m\.?/i);
-  let entries = readTable(html);
+  let entries = readLabels(html);
+  if (!entries.length) entries = readTable(html);
   if (!entries.length) entries = readByOrder(html);
   // Never report a page we could not read as "all clear".
   if (!entries.length && (!stamp || /\b(delayed|closed|hours? late)\b/i.test(plain))) {
     throw new Error('The closings page loaded, but its list could not be read. Its layout may have changed.');
   }
   return { updated: stamp ? stamp[0] : '', entries: entries };
+}
+
+// FOX 9 marks each school with CLASS="orgname" and its notice with CLASS="status".
+function readLabels(html) {
+  const out = [];
+  html.split(/<[^>]*\bclass\s*=\s*["']?orgname\b[^>]*>/i).slice(1).forEach(part => {
+    const halves = part.split(/<[^>]*\bclass\s*=\s*["']?status\b[^>]*>/i);
+    const first = t => cleanText(t.split(/<\/font>|<\/td>/i)[0]);
+    const name = first(halves[0]);
+    if (name) out.push({ name: name, text: halves.length > 1 ? first(halves[1]) : '' });
+  });
+  return out;
 }
 
 // Closing </td> and </tr> tags are optional in HTML, so only the opening tags are relied on.
@@ -390,6 +404,7 @@ function classify(text) {
 /** "Park Rapids Area Schools" and "Park Rapids Public School District" both become "park rapids". */
 function normName(s) {
   return String(s).toLowerCase()
+    .replace(/\s-\s*[a-z. ]+\bco(unty|\.)?\s*$/, ' ') // "St. Peter District - Nicollet Co."
     .replace(/\([^)]*\)/g, ' ').replace(/\b([a-z])\.(?=[a-z]\b)/g, '$1').replace(/&/g, ' ')
     .replace(/['.]/g, '').replace(/[^a-z0-9]+/g, ' ')
     .replace(/\bsaint\b/g, 'st').replace(/\bhts\b/g, 'heights').replace(/\bmount\b/g, 'mt')
@@ -480,14 +495,17 @@ function datedAlerts(entries, index, before, today, hour) {
     const id = findDistrict(e.name, index), status = classify(e.text);
     let days = datesIn(e.text, today), assumed = false;
     if (!days.length) {
-      const last = before.filter(b => b.listed === e.name && b.text === e.text)[0];
+      const last = before.filter(b => b.listed === e.name && (b.text === e.text || (!e.text && /^Listed with no/.test(b.text))))[0];
       const wasToday = last && last.days.indexOf(today) >= 0;
       const sameDayOnly = status === 'early' || status === 'activities';
       const later = hour >= 15 && !wasToday && !sameDayOnly;
       days = [later ? nextSchoolDay(today) : today];
       assumed = later;
     }
-    return { id: id || '', name: id ? index.info[id] : '', listed: e.name, status: status, text: e.text, days: days, assumed: assumed };
+    // Sometimes a school is listed with only a date. Say so rather than guess that it's closed.
+    const bare = status === 'other' && !/[a-z]/i.test(e.text.replace(/\b(on|the|and|sun|mon|tues?|wed(nes)?|thur?s?|fri|sat(ur)?)(day)?\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\d+(st|nd|rd|th)\b/gi, ''));
+    const shown = bare ? 'Listed with no closing or delay given' + (e.text ? ': ' + e.text : '') : e.text;
+    return { id: id || '', name: id ? index.info[id] : '', listed: e.name, status: status, text: shown, days: days, assumed: assumed };
   });
 }
 
@@ -697,7 +715,8 @@ function readRows_(name) {
   return n < 2 ? [] : sh.getRange(2, 1, n - 1, sh.getLastColumn()).getValues();
 }
 
-function buildIndex_() { return makeIndex(readRows_(TABS.DISTRICTS), readRows_(TABS.ALIASES)); }
+// The Aliases tab comes last, so it wins over the built-in list.
+function buildIndex_() { return makeIndex(readRows_(TABS.DISTRICTS), DEFAULT_ALIASES.concat(readRows_(TABS.ALIASES))); }
 
 // Long text is split over cells (limit 50,000 characters each); "~" keeps Sheets from reading it as a formula.
 function writeBlob_(name, text) {
