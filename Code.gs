@@ -14,10 +14,12 @@ const CONFIG = {
 
 const TABS = {
   OVERRIDES: 'Overrides', DAYS_OFF: 'Days off', CALENDARS: 'Calendars', AUTO: 'Auto days off', ALIASES: 'Aliases', UNMATCHED: 'Unmatched',
-  HISTORY: 'History', DISTRICTS: 'Districts', RECORD: 'Daily record', GEO: '_Boundaries', STATE: '_State'
+  HISTORY: 'History', DISTRICTS: 'Districts', RECORD: 'Daily record', PASTE: 'Paste list', REPORTS: 'Other reports', GEO: '_Boundaries', STATE: '_State'
 };
 
 const RECORD_HEADERS = ['Date', 'District ID', 'District', 'Status', 'Details', 'Source', 'How it changed', 'Also listed'];
+
+const PASTE_START = 7; // the list is pasted from this row down
 
 const STATUS_LABELS = ['Closed', 'E-learning', 'Late start', 'Early dismissal', 'Activities', 'Other', 'Open'];
 
@@ -155,10 +157,11 @@ function getStatus() {
   const index = buildIndex_(), today = today_();
   // Hand-entered days off come last so they win over the automatic ones.
   const off = readRows_(TABS.AUTO).concat(readRows_(TABS.DAYS_OFF)), over = readRows_(TABS.OVERRIDES);
+  const alerts = (state.alerts || []).concat(readReports(readRows_(TABS.REPORTS), index));
   const out = JSON.stringify({
     source: state.source, sourceUpdated: state.sourceUpdated, checkedAt: state.checkedAt, error: state.error,
     days: [today, nextSchoolDay(today)].map(d => Object.assign({ date: d },
-      applyOverrides(applyDaysOff(noteHeld_(dayView(state.alerts || [], d)), off, index, d), over, index, d)))
+      applyOverrides(applyDaysOff(noteHeld_(dayView(alerts, d)), off, index, d), over, index, d)))
   });
   try { cache.put('status', out, 120); } catch (e) { /* too large to cache: fine */ }
   return out;
@@ -179,6 +182,7 @@ function onOpen() {
   SpreadsheetApp.getUi().createMenu('Closings Map')
     .addItem('1. Set up (run once)', 'setup')
     .addItem('Refresh closings now', 'refreshClosings')
+    .addItem('Add the pasted list', 'addPastedList')
     .addItem('Test the closings feed', 'testFeed')
     .addItem('Update school calendars now', 'updateCalendarsNow')
     .addItem('Reload district boundaries', 'loadBoundaries')
@@ -201,6 +205,17 @@ function setup() {
   }
   const sources = readRows_(TABS.DAYS_OFF).map(r => r[0] + '|' + r[4]);
   append_(TABS.DAYS_OFF, HAND_ROWS.filter(r => sources.indexOf(r[0] + '|' + r[4]) < 0).map(r => r.concat('')));
+  tab_(TABS.REPORTS, ['District', 'Status', 'Details', 'Date', 'Source', 'Added']);
+  const paste = tab_(TABS.PASTE);
+  if (!paste.getLastRow()) {
+    paste.getRange(1, 1, PASTE_START - 1, 2).setValues([
+      ['Fill in B2, paste a closings list into A' + PASTE_START + ', then choose Closings Map > Add the pasted list.', ''],
+      ['Where is it from?', ''],
+      ['Date (blank = work it out)', ''],
+      ['If only names are listed, they are:', 'Closed'],
+      ['', ''],
+      ['PASTE BELOW THIS LINE', '']]);
+  }
   tab_(TABS.RECORD, RECORD_HEADERS).getRange('B:B').setNumberFormat('@');
   tab_(TABS.AUTO, ['District', 'First day off', 'Last day off', 'Reason', 'Source']);
   const cal = tab_(TABS.CALENDARS, ['District', 'Calendar page or .ics link', 'Last checked', 'Result']);
@@ -551,7 +566,7 @@ function dayView(alerts, day) {
     if (!a.id) { unmatched.push({ name: a.listed, text: a.text }); return; }
     const had = districts[a.id];
     if (!had || rank.indexOf(a.status) < rank.indexOf(had.status)) {
-      districts[a.id] = { name: a.name, status: a.status, text: a.text, assumed: a.assumed, held: a.held };
+      districts[a.id] = { name: a.name, status: a.status, text: a.text, assumed: a.assumed, held: a.held, source: a.source };
     }
   });
   return { districts: districts, unmatched: unmatched };
@@ -666,6 +681,92 @@ function calendarDaysOff(ics) {
   return out.sort((x, y) => x.from < y.from ? -1 : 1);
 }
 
+function statusKey(label) {
+  return { 'closed': 'closed', 'e-learning': 'elearning', 'late start': 'late', 'early dismissal': 'early',
+    'activities': 'activities', 'other': 'other', 'open': 'open' }[String(label).toLowerCase()];
+}
+
+/* ---------- Lists pasted in from other sources ---------- */
+
+/** Other reports rows -> alerts. They add to FOX 9's list; if both have a district, the more serious one shows. */
+function readReports(rows, index) {
+  return rows.map(r => {
+    const id = r[0] && findDistrict(r[0], index), status = statusKey(r[1]);
+    return id && status && status !== 'open' &&
+      { id: id, name: index.info[id], listed: r[0], status: status, text: String(r[2] || r[1]), days: [dayKey_(r[3])], source: String(r[4] || 'Other report') };
+  }).filter(Boolean);
+}
+
+/**
+ * Reads a list copied from a web page. Each school keeps only its own lines, so a notice can't slide onto its neighbor.
+ * Returns { entries: [{ name, text }], skipped: [lines or out-of-state schools] }.
+ */
+function parsePasted(lines, index, fallback) {
+  const states = /^(minnesota|wisconsin|iowa|north dakota|south dakota|mn|wi|ia|nd|sd)$/i;
+  const kinds = /^(schools?|business(es)?|church(es)?|colleges?|child ?care|organizations?|government|others?|activit(y|ies)|public|private)$/i;
+  const all = lines.map(l => cleanText(String(l)).replace(/^[\u2022*\u00b7-]\s*/, '')).filter(String);
+  const entries = [], skipped = [];
+  const anchors = all.map((l, i) => i).filter(i => i > 0 && states.test(all[i]) && !states.test(all[i - 1]));
+  if (anchors.length) { // WCCO: name, state, type, then the notice
+    anchors.forEach((at, n) => {
+      const end = n + 1 < anchors.length ? anchors[n + 1] - 1 : all.length;
+      const text = all.slice(at + 1, end).filter(l => !kinds.test(l)).join('; ');
+      if (/^(minnesota|mn)$/i.test(all[at])) entries.push({ name: all[at - 1], text: text });
+      else skipped.push(all[at - 1]);
+    });
+    return { entries: entries, skipped: skipped };
+  }
+  const word = '(?:closed|closing|delayed|late start|early (?:release|dismissal|out)|e-?learning|remote learning|virtual|no school|cancel|buses|\\d+(?:\\.\\d+)?[ -]*(?:hours?|hrs?|minutes?) (?:late|delay)|(?:one|two)[ -]hours? (?:late|delay))';
+  const inline = new RegExp('^(.*?[a-z)].*?)\\s*(?:[:|.,\\u2013\\u2014-]\\s*|\\s)(' + word + '\\b.*)$', 'i');
+  for (let i = 0; i < all.length; i++) {
+    const m = all[i].match(inline), next = all[i + 1] || '';
+    if (m && findDistrict(m[1], index)) entries.push({ name: m[1], text: m[2] });
+    else if (findDistrict(all[i], index)) {
+      // A line under the name that reads like a notice belongs to it, even an unusual one ("Buses are running late").
+      const notice = STATUS_START.test(next) || (/\b(bus(es)?|late|delay|open|clos|cancel|remote|learning|activit)/i.test(next) &&
+        !/school|college|district|academy|universit|cent(er|re)/i.test(next) && !findDistrict(next, index));
+      if (notice) { entries.push({ name: all[i], text: next }); i++; }
+      else entries.push({ name: all[i], text: fallback + ' (listed by name only)' });
+    } else if (!STATUS_START.test(all[i])) skipped.push(all[i]);
+  }
+  return { entries: entries, skipped: skipped };
+}
+
+/** Menu: reads the Paste list tab into Other reports. */
+function addPastedList() {
+  const ui = SpreadsheetApp.getUi(), sh = tab_(TABS.PASTE), last = sh.getLastRow();
+  const top = sh.getRange(1, 1, PASTE_START - 1, 2).getValues();
+  const source = String(top[1][1]).trim(), date = dayKey_(top[2][1]), fallback = String(top[3][1]).trim() || 'Closed';
+  if (last < PASTE_START) { ui.alert('Nothing is pasted yet. Paste the list into cell A' + PASTE_START + '.'); return; }
+  if (!source) { ui.alert('Type where the list is from in cell B2, such as WCCO or MPR News.'); return; }
+  if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) { ui.alert('The date in B3 could not be read. Try 1/13/2027, or leave it blank.'); return; }
+
+  const cells = sh.getRange(PASTE_START, 1, last - PASTE_START + 1, sh.getLastColumn());
+  const lines = [];
+  cells.getValues().forEach(r => r.forEach(c => String(c instanceof Date ? '' : c).split('\n').forEach(l => lines.push(l))));
+  const index = buildIndex_(), now = new Date(), today = today_();
+  const got = parsePasted(lines, index, fallback);
+  const found = datedAlerts(got.entries, index, [], today, Number(Utilities.formatDate(now, CONFIG.TZ, 'H')));
+  const label = { closed: 'Closed', elearning: 'E-learning', late: 'Late start', early: 'Early dismissal', activities: 'Activities', other: 'Other' };
+  const fresh = {};
+  found.filter(a => a.id).forEach(a => (date ? [date] : a.days).filter(d => d >= today || date).forEach(d => {
+    fresh[a.name + '|' + d + '|' + source] = [a.name, label[a.status], safe_(a.text), d, source, now];
+  }));
+  const rows = Object.keys(fresh).map(k => fresh[k]);
+  const missed = found.filter(a => !a.id).map(a => a.listed).concat(got.skipped);
+  if (rows.length) {
+    // Pasting the same source again replaces its earlier rows for the same district and day.
+    const old = readRows_(TABS.REPORTS), key = r => r[0] + '|' + dayKey_(r[3]) + '|' + r[4];
+    const all = old.filter(r => r[0] && !fresh[key(r)]).map(r => r.slice(0, 6)).concat(rows), rep = tab_(TABS.REPORTS);
+    rep.getRange(2, 1, all.length, 6).setValues(all);
+    if (old.length > all.length) rep.getRange(all.length + 2, 1, old.length - all.length, 6).clearContent();
+    cells.clearContent();
+    CacheService.getScriptCache().remove('status');
+  }
+  ui.alert(rows.length + ' added from ' + source + ':\n' + rows.map(r => r[0] + ': ' + r[1] + ' (' + r[3] + ')').join('\n') +
+    (missed.length ? '\n\n' + missed.length + ' not matched to a Minnesota public district:\n' + missed.slice(0, 40).join('\n') : ''));
+}
+
 /** One Days off row -> { ids, all, from, to, problem }. A cell may hold several districts, separated by commas. */
 function readDayOff(row, index) {
   const out = { ids: [], all: false, from: dayKey_(row[1]), to: dayKey_(row[2]) || dayKey_(row[1]), problem: '' };
@@ -690,7 +791,7 @@ function applyDaysOff(state, rows, index, today) {
     const p = d.to.split('-').map(Number);
     out.districts[id] = { name: index.info[id], status: 'planned',
       text: reason + (d.to > d.from ? ', through ' + p[1] + '/' + p[2] : '') };
-    if (alert) out.districts[id].alert = alert.text;
+    if (alert) { out.districts[id].alert = alert.text; out.districts[id].source = alert.source; }
   };
   const live = rows.map(r => [r, readDayOff(r, index)])
     .filter(x => /^\d{4}-/.test(x[1].from) && x[1].from <= today && today <= x[1].to);
@@ -700,12 +801,10 @@ function applyDaysOff(state, rows, index, today) {
 }
 
 function applyOverrides(state, rows, index, today) {
-  const keys = { 'closed': 'closed', 'e-learning': 'elearning', 'late start': 'late', 'early dismissal': 'early',
-    'activities': 'activities', 'other': 'other', 'open': 'open' };
   const out = Object.assign({}, state, { districts: Object.assign({}, state.districts) });
   rows.forEach(r => {
     const id = r[0] && findDistrict(r[0], index);
-    const st = keys[String(r[1]).toLowerCase()];
+    const st = statusKey(r[1]);
     if (!id || !st || dayKey_(r[3]) !== today) return;
     if (st === 'open') { delete out.districts[id]; return; }
     out.districts[id] = { name: index.info[id], listed: r[0], status: st, text: String(r[2] || r[1]), manual: true };
@@ -819,16 +918,17 @@ function recordPastDays_(last, index) {
   const done = {};
   readRows_(TABS.RECORD).forEach(r => { done[dayKey_(r[0])] = true; });
   const off = readRows_(TABS.AUTO).concat(readRows_(TABS.DAYS_OFF)), over = readRows_(TABS.OVERRIDES);
+  const reports = readReports(readRows_(TABS.REPORTS), index);
   let rows = [];
   for (; day <= yesterday; day = addDays(day, 1)) {
-    if (!done[day]) rows = rows.concat(dayRecord(day, log, off, over, index));
+    if (!done[day]) rows = rows.concat(dayRecord(day, log, off, over, index, reports));
   }
   append_(TABS.RECORD, rows);
   return yesterday;
 }
 
 /** One finished day -> rows for the Daily record tab. */
-function dayRecord(day, log, off, over, index) {
+function dayRecord(day, log, off, over, index, reports) {
   const label = { closed: 'Closed', elearning: 'E-learning', late: 'Late start', early: 'Early dismissal',
     activities: 'Activities', other: 'Other', planned: 'Planned day off' };
   const main = ['closed', 'elearning', 'late', 'early'];
@@ -850,6 +950,11 @@ function dayRecord(day, log, off, over, index) {
     const path = steps.map(h => label[h.status] || h.status).filter((x, i, a) => x !== a[i - 1]);
     districts[id] = { name: index.info[id], status: end.status, text: end.text, path: path.length > 1 ? path.join(' > ') : '' };
   });
+  const extra = dayView(reports || [], day).districts, rank = main.concat('activities', 'other');
+  Object.keys(extra).forEach(id => {
+    const had = districts[id];
+    if (!had || rank.indexOf(extra[id].status) < rank.indexOf(had.status)) districts[id] = Object.assign({ path: '' }, extra[id]);
+  });
   const paths = {};
   Object.keys(districts).forEach(id => { paths[id] = districts[id].path; });
   const view = applyOverrides(applyDaysOff({ districts: districts }, off, index, day), over, index, day).districts;
@@ -859,7 +964,7 @@ function dayRecord(day, log, off, over, index) {
     .map(id => {
       const d = view[id];
       return [day, id, d.name, label[d.status], safe_(d.text),
-        d.manual ? 'Override' : d.status === 'planned' ? 'School calendar' : CONFIG.FEED_NAME, paths[id] || '', safe_(d.alert || '')];
+        d.manual ? 'Override' : d.status === 'planned' ? 'School calendar' : d.source || CONFIG.FEED_NAME, paths[id] || '', safe_(d.alert || '')];
     });
 }
 
