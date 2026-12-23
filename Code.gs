@@ -421,6 +421,9 @@ function classify(text) {
   const remote = /e-?\s?learning|distance learning|virtual|online|remote learning|flex(ible)? learning/;
   if (remote.test(t)) return 'elearning';
   const one = s => {
+    // "All classes, activities, programs cancelled" and "Closed; all activities canceled" are closings.
+    if (/\ball (schools|classes)\b.*(clos|cancel)|\b(schools|classes) (are |is )?(closed|cancel)/.test(s)) return 'closed';
+    if (/^\s*closed\b(?! (at|for) )/.test(s) && !/\bat \d/.test(s)) return 'closed';
     if (/activit|after.?school|athletic|practice|evening/.test(s) && /cancel|clos|postpone|\bno\b/.test(s)) return 'activities';
     if (/delay|late start|hours? late|starting (late|at)|opening (late|at)/.test(s)) return 'late';
     if (/early|dismiss|releas|clos\w* at \d/.test(s)) return 'early';
@@ -434,6 +437,7 @@ function classify(text) {
 function normName(s) {
   return String(s).toLowerCase()
     .replace(/\s-\s*[a-z. ]+\bco(unty|\.)?\s*$/, ' ') // "St. Peter District - Nicollet Co."
+    .replace(/\bpublic\s*(&|and)\s*parochial\b/g, ' ') // as WCCO lists STMA
     .replace(/#\s*\d{1,4}\b/g, ' ') // "Wabasha-Kellogg Public #811"
     .replace(/\([^)]*\)/g, ' ').replace(/\b([a-z])\.(?=[a-z]\b)/g, '$1').replace(/&/g, ' ')
     .replace(/['.]/g, '').replace(/[^a-z0-9]+/g, ' ')
@@ -467,6 +471,9 @@ function findDistrict(name, index) {
   const id = index.byName[normName(name)];
   if (id) return id;
   if (/charter|academy|catholic|lutheran|christian|montessori/i.test(name)) return null;
+  // "Maple Lake #881 & St. Tim's Prchl": the number counts if the name also starts with that district's.
+  const num = String(name).match(/#\s*(\d{1,4})\b/), numId = num && '01-' + ('000' + num[1]).slice(-4);
+  if (numId && index.info[numId] && (normName(name) + ' ').indexOf(normName(index.info[numId]) + ' ') === 0) return numId;
   const m = String(name).match(/\b(?:isd|district|dist\.?)\s*(?:no\.?\s*)?#?\s*(\d{1,4})\b/i);
   const key = m && '01-' + ('000' + m[1]).slice(-4);
   return key && index.info[key] ? key : null;
@@ -704,22 +711,28 @@ function readReports(rows, index) {
  * Returns { entries: [{ name, text }], skipped: [lines or out-of-state schools] }.
  */
 function parsePasted(lines, index, fallback) {
-  const states = /^(minnesota|wisconsin|iowa|north dakota|south dakota|mn|wi|ia|nd|sd)$/i;
-  const kinds = /^(schools?|business(es)?|church(es)?|colleges?|child ?care|organizations?|government|others?|activit(y|ies)|public|private)$/i;
-  const all = lines.map(l => cleanText(String(l)).replace(/^[\u2022*\u00b7-]\s*/, '')).filter(String);
-  const entries = [], skipped = [];
-  // WCCO puts a region under each name ("Minnesota", "Wisconsin", "Metro"), then a type ("School").
-  // Either clue marks a new entry, so a region it hasn't used before still works.
-  const region = /^(metro|twin cities|greater minnesota|(north|south|east|west|central)[a-z ]*(minnesota|wisconsin))$/i;
-  const isRegion = i => i > 0 && !kinds.test(all[i]) && (states.test(all[i]) || region.test(all[i]) ||
-    (kinds.test(all[i + 1] || '') && !STATUS_START.test(all[i])));
-  const anchors = all.map((l, i) => i).filter(i => isRegion(i) && !(i > 1 && isRegion(i - 1) && !kinds.test(all[i + 1] || '')));
-  if (anchors.length) { // WCCO: name, state, type, then the notice
-    anchors.forEach((at, n) => {
-      const end = n + 1 < anchors.length ? anchors[n + 1] - 1 : all.length;
-      const text = all.slice(at + 1, end).filter(l => !kinds.test(l)).join('; ');
-      if (!/wisconsin|iowa|dakota|^(wi|ia|nd|sd)$/i.test(all[at])) entries.push({ name: all[at - 1], text: text });
-      else skipped.push(all[at - 1]);
+  const raw = lines.map(l => cleanText(String(l)).replace(/^[\u2022*\u00b7-]\s*/, ''));
+  const all = raw.filter(String), entries = [], skipped = [];
+  // WCCO: name, region, blank, type ("School"), blank, notice. The type is the one line every entry has.
+  const region = /^(metro|twin cities|greater minnesota|minnesota|wisconsin|iowa|north dakota|south dakota|mn|wi|ia|nd|sd)$/i;
+  const type = /^(schools?|colleges?|preschool\/daycare|preschool|daycare|child ?care|business(es)?|civic\/community|church(es)?|government|organizations?|other)$/i;
+  const at = [];
+  raw.forEach((l, t) => {
+    if (t < 1 || !l) return;
+    const boxed = t > 1 && !raw[t - 1] && raw[t + 1] === '' && region.test(raw[t - 2]); // a type not seen before
+    if (!type.test(l) && !boxed) return;
+    let p = t - 1;
+    const gap = !raw[p];
+    while (p >= 0 && !raw[p]) p--;
+    // The region is sometimes missing; then the name sits directly above the type.
+    const has = p > 0 && (gap || region.test(raw[p])), name = has ? p - 1 : p;
+    if (name >= 0 && raw[name]) at.push({ type: l, line: t, name: name, region: has ? raw[p] : '' });
+  });
+  if (at.length > 1 || (at.length && at[0].region)) {
+    at.forEach((e, n) => {
+      const text = raw.slice(e.line + 1, n + 1 < at.length ? at[n + 1].name : raw.length).filter(String).join('; ');
+      if (/^school/i.test(e.type) && !/wisconsin|iowa|dakota|^(wi|ia|nd|sd)$/i.test(e.region)) entries.push({ name: raw[e.name], text: text });
+      else skipped.push(raw[e.name]);
     });
     return { entries: entries, skipped: skipped };
   }
@@ -750,7 +763,9 @@ function addPastedList() {
 
   const cells = sh.getRange(PASTE_START, 1, last - PASTE_START + 1, sh.getLastColumn());
   const lines = [];
-  cells.getValues().forEach(r => r.forEach(c => String(c instanceof Date ? '' : c).split('\n').forEach(l => lines.push(l))));
+  // One line per row, so an empty column B isn't mistaken for a blank line.
+  cells.getValues().forEach(r => r.map(c => c instanceof Date ? dayKey_(c) : String(c)).filter(c => c.trim()).join(' ')
+    .split('\n').forEach(l => lines.push(l)));
   const index = buildIndex_(), now = new Date(), today = today_();
   const got = parsePasted(lines, index, fallback);
   const found = datedAlerts(got.entries, index, [], today, Number(Utilities.formatDate(now, CONFIG.TZ, 'H')));
@@ -762,7 +777,10 @@ function addPastedList() {
   const rows = Object.keys(fresh).map(k => fresh[k]);
   // If a notice still contains another district's name, two entries probably ran together.
   const odd = rows.filter(r => String(r[2]).split('; ').slice(1).some(t => findDistrict(t, index)));
-  const missed = found.filter(a => !a.id).map(a => a.listed).concat(got.skipped);
+  // Colleges, private schools, businesses and other states are left out on purpose. List only what might be a miss.
+  const notOurs = /college|universit|academy|charter|montessori|lutheran|catholic|christian|head start|technical|school of|center|learning/i;
+  const unknown = found.filter(a => !a.id).map(a => a.listed);
+  const missed = unknown.filter(n => !notOurs.test(n)), left = unknown.length - missed.length + got.skipped.length;
   if (rows.length) {
     // Pasting the same source again replaces its earlier rows for the same district and day.
     const old = readRows_(TABS.REPORTS), key = r => r[0] + '|' + dayKey_(r[3]) + '|' + r[4];
@@ -774,7 +792,8 @@ function addPastedList() {
   }
   ui.alert(rows.length + ' added from ' + source + ':\n' + rows.map(r => r[0] + ': ' + r[1] + ' (' + r[3] + ')').join('\n') +
     (odd.length ? '\n\nCHECK THESE in Other reports, the details mention another district:\n' + odd.map(r => r[0]).join('\n') : '') +
-    (missed.length ? '\n\n' + missed.length + ' not matched to a Minnesota public district:\n' + missed.slice(0, 40).join('\n') : ''));
+    (missed.length ? '\n\nNOT MATCHED. If one is a public district, add it to Aliases:\n' + missed.slice(0, 40).join('\n') : '') +
+    (left ? '\n\nLeft out ' + left + ' others (colleges, private schools, businesses, other states).' : ''));
 }
 
 /** One Days off row -> { ids, all, from, to, problem }. A cell may hold several districts, separated by commas. */
