@@ -38,6 +38,7 @@ const DEFAULT_ALIASES = [
   ['Two Harbors', 'Lake Superior'], ['Norwood Young America', 'Central'],
   ['ROCORI Cold Spring', 'Rocori'], ['HLWW', 'Howard Lake-Waverly-Winsted'],
   ['DGF', 'Dilworth-Glyndon-Felton'], ['WHA', 'Walker-Hackensack-Akeley'], ['TCU', 'Tri-City United'],
+  ['GHEC', 'Granada Huntley East Chain'], ['GHEC Granada', 'Granada Huntley East Chain'],
   ['Sartell', 'Sartell-St. Stephen'], ['Sauk Rapids', 'Sauk Rapids-Rice'], ['Prior Lake', 'Prior Lake-Savage'],
   ['Howard Lake', 'Howard Lake-Waverly-Winsted'], ['Long Prairie', 'Long Prairie-Grey Eagle'],
   ['Waterville-Elysian-Morris', 'Waterville-Elysian-Morristown'] // as FOX 9 lists it
@@ -433,6 +434,7 @@ function classify(text) {
 function normName(s) {
   return String(s).toLowerCase()
     .replace(/\s-\s*[a-z. ]+\bco(unty|\.)?\s*$/, ' ') // "St. Peter District - Nicollet Co."
+    .replace(/#\s*\d{1,4}\b/g, ' ') // "Wabasha-Kellogg Public #811"
     .replace(/\([^)]*\)/g, ' ').replace(/\b([a-z])\.(?=[a-z]\b)/g, '$1').replace(/&/g, ' ')
     .replace(/['.]/g, '').replace(/[^a-z0-9]+/g, ' ')
     .replace(/\bsaint\b/g, 'st').replace(/\bhts\b/g, 'heights').replace(/\bmount\b/g, 'mt')
@@ -706,12 +708,17 @@ function parsePasted(lines, index, fallback) {
   const kinds = /^(schools?|business(es)?|church(es)?|colleges?|child ?care|organizations?|government|others?|activit(y|ies)|public|private)$/i;
   const all = lines.map(l => cleanText(String(l)).replace(/^[\u2022*\u00b7-]\s*/, '')).filter(String);
   const entries = [], skipped = [];
-  const anchors = all.map((l, i) => i).filter(i => i > 0 && states.test(all[i]) && !states.test(all[i - 1]));
+  // WCCO puts a region under each name ("Minnesota", "Wisconsin", "Metro"), then a type ("School").
+  // Either clue marks a new entry, so a region it hasn't used before still works.
+  const region = /^(metro|twin cities|greater minnesota|(north|south|east|west|central)[a-z ]*(minnesota|wisconsin))$/i;
+  const isRegion = i => i > 0 && !kinds.test(all[i]) && (states.test(all[i]) || region.test(all[i]) ||
+    (kinds.test(all[i + 1] || '') && !STATUS_START.test(all[i])));
+  const anchors = all.map((l, i) => i).filter(i => isRegion(i) && !(i > 1 && isRegion(i - 1) && !kinds.test(all[i + 1] || '')));
   if (anchors.length) { // WCCO: name, state, type, then the notice
     anchors.forEach((at, n) => {
       const end = n + 1 < anchors.length ? anchors[n + 1] - 1 : all.length;
       const text = all.slice(at + 1, end).filter(l => !kinds.test(l)).join('; ');
-      if (/^(minnesota|mn)$/i.test(all[at])) entries.push({ name: all[at - 1], text: text });
+      if (!/wisconsin|iowa|dakota|^(wi|ia|nd|sd)$/i.test(all[at])) entries.push({ name: all[at - 1], text: text });
       else skipped.push(all[at - 1]);
     });
     return { entries: entries, skipped: skipped };
@@ -753,6 +760,8 @@ function addPastedList() {
     fresh[a.name + '|' + d + '|' + source] = [a.name, label[a.status], safe_(a.text), d, source, now];
   }));
   const rows = Object.keys(fresh).map(k => fresh[k]);
+  // If a notice still contains another district's name, two entries probably ran together.
+  const odd = rows.filter(r => String(r[2]).split('; ').slice(1).some(t => findDistrict(t, index)));
   const missed = found.filter(a => !a.id).map(a => a.listed).concat(got.skipped);
   if (rows.length) {
     // Pasting the same source again replaces its earlier rows for the same district and day.
@@ -764,6 +773,7 @@ function addPastedList() {
     CacheService.getScriptCache().remove('status');
   }
   ui.alert(rows.length + ' added from ' + source + ':\n' + rows.map(r => r[0] + ': ' + r[1] + ' (' + r[3] + ')').join('\n') +
+    (odd.length ? '\n\nCHECK THESE in Other reports, the details mention another district:\n' + odd.map(r => r[0]).join('\n') : '') +
     (missed.length ? '\n\n' + missed.length + ' not matched to a Minnesota public district:\n' + missed.slice(0, 40).join('\n') : ''));
 }
 
