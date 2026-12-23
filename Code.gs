@@ -138,6 +138,9 @@ const CAL_RECHECK_DAYS = 14;
 function doGet(e) {
   // The GitHub page asks for data only: ...exec?data=status or ...exec?data=boundaries
   const want = e && e.parameter && e.parameter.data;
+  if (want === 'day') {
+    return ContentService.createTextOutput(getPastDay(e.parameter.day)).setMimeType(ContentService.MimeType.JSON);
+  }
   if (want === 'status' || want === 'boundaries') {
     return ContentService.createTextOutput(want === 'status' ? getStatus() : getBoundaries())
       .setMimeType(ContentService.MimeType.JSON);
@@ -169,6 +172,39 @@ function getStatus() {
       applyOverrides(applyDaysOff(noteHeld_(dayView(alerts, d)), off, index, d), over, index, d)))
   });
   try { cache.put('status', out, 120); } catch (e) { /* too large to cache: fine */ }
+  return out;
+}
+
+/** A finished day, rebuilt from the Daily record tab in the same shape the live page uses. */
+function getPastDay(day) {
+  day = String(day || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return JSON.stringify({ missing: true });
+  const today = today_();
+  if (day >= today) return JSON.stringify(day === today ? { live: true } : { missing: true });
+  const cache = CacheService.getScriptCache(), hit = cache.get('day ' + day);
+  if (hit) return hit;
+
+  const keys = { 'planned day off': 'planned' }, districts = {};
+  let first = '', last = '';
+  readRows_(TABS.RECORD).forEach(r => {
+    const d = dayKey_(r[0]);
+    if (!d) return;
+    if (!first || d < first) first = d;
+    if (d > last) last = d;
+    if (d !== day) return;
+    const status = keys[String(r[3]).toLowerCase()] || statusKey(r[3]);
+    if (!status) return;
+    const o = districts[String(r[1])] = { name: r[2], status: status, text: String(r[4]) };
+    if (r[5] === 'Override') o.manual = true; else if (status !== 'planned') o.source = String(r[5]);
+    if (r[6]) o.path = String(r[6]);
+    if (r[7]) o.alert = String(r[7]);
+  });
+  const recorded = JSON.parse(readBlob_(TABS.STATE) || '{}').recorded || last;
+  // A quiet day inside the recorded range really had nothing. Outside it, nobody was keeping track.
+  const out = JSON.stringify(first && day >= first && day <= recorded
+    ? { past: true, source: CONFIG.FEED_NAME, days: [{ date: day, districts: districts, unmatched: [] }] }
+    : { missing: true, first: first });
+  try { cache.put('day ' + day, out, 600); } catch (e) { /* too large to cache: fine */ }
   return out;
 }
 
