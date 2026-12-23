@@ -114,7 +114,17 @@ async function loadGeo() {
   try { localStorage.setItem(KEY, JSON.stringify({at:Date.now(), geo})); } catch (e) {}
   return geo;
 }
-const loadStatus = () => getJson(SCRIPT_URL + '?data=status&t=' + Date.now());
+// Time machine: add ?day=2026-12-23 to the link to see that day as it was recorded.
+const DAY = (new URLSearchParams(location.search).get('day') || '').match(/^\d{4}-\d{2}-\d{2}$/) ? new URLSearchParams(location.search).get('day') : '';
+const longDay = iso => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', {weekday:'long', month:'long', day:'numeric', year:'numeric'});
+const shift = (iso, n) => new Date(Date.parse(iso + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+async function loadStatus() {
+  if (!DAY) return getJson(SCRIPT_URL + '?data=status&t=' + Date.now());
+  const d = await getJson(SCRIPT_URL + '?data=day&day=' + DAY);
+  if (d.live) { location.replace(location.pathname); return {days:[]}; }
+  if (d.missing) d.note = 'There is no record for this day.' + (d.first ? ' The first one is ' + longDay(d.first) + '.' : '');
+  return d;
+}
 
 const map = L.map('map', {zoomControl:true, minZoom:4, zoomSnap:0.25}).setView([46.3, -94.4], 6);
 map.setMaxZoom(13);
@@ -152,8 +162,8 @@ function popup(f) {
   const d = status.districts[f.id], p = f.properties;
   const web = /^https?:\/\//i.test(p.web) ? p.web : p.web ? 'https://' + p.web : '';
   return '<b>' + esc(p.name) + '</b><br>' + (d ? '<strong>' + esc(KINDS[d.status]) + '</strong><br>' + esc(d.text) +
-    '<br><small>' + (d.alert ? esc(d.source || status.source) + ' also lists: ' + esc(d.alert) : d.status === 'planned' ? 'From the days off calendar' : d.manual ? 'Entered by hand' : 'Listed by ' + esc(d.source || status.source) + (d.assumed ? '. No date was given, so this day is assumed.' : '')) + '</small>'
-    : !known() ? 'Closings have not loaded, so this district’s status is unknown.' : 'No alert reported. Check with the district to confirm.') +
+    (d.path ? '<br>Changed during the day: ' + esc(d.path) : '') + '<br><small>' + (d.alert ? esc(d.source || status.source) + ' also lists: ' + esc(d.alert) : d.status === 'planned' ? 'From the days off calendar' : d.manual ? 'Entered by hand' : 'Listed by ' + esc(d.source || status.source) + (d.assumed ? '. No date was given, so this day is assumed.' : '')) + '</small>'
+    : !known() ? 'Closings have not loaded, so this district’s status is unknown.' : DAY ? 'No alert reported that day.' : 'No alert reported. Check with the district to confirm.') +
     (web ? '<br><a target="_blank" rel="noopener" href="' + esc(web) + '">District website</a>' : '');
 }
 function dayName(iso, i) {
@@ -171,6 +181,12 @@ function render() {
     const n = Object.values(d.districts).filter(x => x.status !== 'planned').length;
     return '<button data-i="' + i + '" aria-pressed="' + (i === pick) + '">' + esc(dayName(d.date, i)) + (n ? ' (' + n + ')' : '') + '</button>'; }).join('');
   document.querySelectorAll('#days button').forEach(b => b.onclick = () => choose(Number(b.dataset.i)));
+  if (DAY) {
+    const short = iso => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', {month:'short', day:'numeric'});
+    $('days').innerHTML = [[-1, '\u2039 ', ''], [1, '', ' \u203a']].map(([n, a, b]) =>
+      '<button data-go="' + shift(DAY, n) + '">' + a + short(shift(DAY, n)) + b + '</button>').join('');
+    document.querySelectorAll('#days button').forEach(b => b.onclick = () => { location.search = '?day=' + b.dataset.go; });
+  }
   if (layer) { layer.setStyle(style); drawLabels(); }
   const count = {}; Object.keys(KINDS).forEach(k => count[k] = 0);
   Object.values(status.districts).forEach(d => count[d.status]++);
@@ -182,10 +198,10 @@ function render() {
     hidden.has(b.dataset.k) ? hidden.delete(b.dataset.k) : hidden.add(b.dataset.k); render(); });
 
   const checked = status.checkedAt ? new Date(status.checkedAt) : null;
-  $('asof').textContent = !known() ? (data.error ? 'Closings unavailable' : 'Loading closings…') : (status.sourceUpdated ? status.source + ' list: ' + status.sourceUpdated.toLowerCase().replace(/^./, c => c.toUpperCase()).replace(/\b(mon|tues|wednes|thurs|fri|satur|sun)day|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/g, m => m[0].toUpperCase() + m.slice(1)).replace(/ ([ap]m)$/, m => m.toUpperCase()) : '') +
+  $('asof').textContent = DAY ? 'As it was on ' + longDay(DAY) : !known() ? (data.error ? 'Closings unavailable' : 'Loading closings…') : (status.sourceUpdated ? status.source + ' list: ' + status.sourceUpdated.toLowerCase().replace(/^./, c => c.toUpperCase()).replace(/\b(mon|tues|wednes|thurs|fri|satur|sun)day|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/g, m => m[0].toUpperCase() + m.slice(1)).replace(/ ([ap]m)$/, m => m.toUpperCase()) : '') +
     (checked ? '. Checked ' + checked.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'}) : '');
   const stale = checked && Date.now() - checked > 45 * 60000;
-  const warn = !known() ? (data.error ? 'Closings could not be loaded. Reload the page to try again.' : '')
+  const warn = DAY && known() ? '' : !known() ? (data.note ? data.note : data.error ? 'Closings could not be loaded. Reload the page to try again.' : '')
     : status.error || stale ? 'New closings could not be loaded, so this list may be out of date.'
     : !checked ? 'No closings have been loaded yet.' : '';
   $('warn').textContent = warn; $('warn').style.display = warn ? 'block' : 'none';
@@ -202,7 +218,7 @@ function renderList() {
   $('list').innerHTML = (ids.map(id => { const d = status.districts[id];
     return '<button data-id="' + esc(id) + '"><span class="sw" style="background:var(--' + kindOf(id) + ')"></span><span>' + esc(nm(id)) +
       '<small>' + esc(d ? d.text : known() ? KINDS.open : 'Status unknown') + '</small></span></button>'; }).join('') ||
-    '<p>' + (q ? 'No district matches that name.' : !known() ? (data.error ? 'Closings are unavailable right now.' : 'Loading closings…') : (pick ? 'No district alerts for this day yet.' : 'No district alerts to show.')) + '</p>') +
+    '<p>' + (q ? 'No district matches that name.' : !known() ? (data.note ? '' : data.error ? 'Closings are unavailable right now.' : 'Loading closings…') : (pick ? 'No district alerts for this day yet.' : 'No district alerts to show.')) + '</p>') +
     (off && !q ? '<p>' + off + (off === 1 ? ' district has' : ' districts have') + ' a planned day off. Search or click the map for details.</p>' : '') +
     (other.length ? '<h2>Also listed, not on the map</h2>' + other.map(u => '<div class="row">' + esc(u.name) + '<small>' + esc(u.text) + '</small></div>').join('') : '');
   document.querySelectorAll('#list button').forEach(b => b.onclick = () => { const l = byId[b.dataset.id];
@@ -211,7 +227,7 @@ function renderList() {
 $('q').oninput = renderList;
 
 async function refresh() {
-  try { const d = await loadStatus(); if (!d.days || !d.days.length) throw new Error('No data'); data = d; }
+  try { const d = await loadStatus(); if (d.note) data.note = d.note; if (!d.days || !d.days.length) throw new Error('No data'); data = d; }
   catch (e) { data.error = String(e); }
   choose(pick);
 }
@@ -226,6 +242,7 @@ async function start() {
     $('msg').remove();
   } catch (e) { $('msg').textContent = 'District boundaries could not be loaded. The list still works.'; }
   render();
+  if (DAY) return; // a past day doesn't change
   setInterval(refresh, 5 * 60000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 }
