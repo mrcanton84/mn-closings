@@ -67,7 +67,7 @@ h1{font-size:20px;line-height:1.2;margin:0 0 6px}
     </style>
     <summary>About this map</summary>
     <p>This is the "official-unofficial" map of Minnesota school closings, with a heavy emphasis on <strong>unofficial</strong>. It's a geeky passion project, made purely for fun.</p>
-    <p>Closings come from FOX 9's list and planned days off come from school calendars, so things can be late, missing or just plain wrong. If a district has no color, nothing has been reported. That doesn't mean school is definitely on.</p>
+    <p>Most closings come from FOX 9's list, and planned days off come from school calendars, so things can be late, missing or just plain wrong. If a district has no color, nothing has been reported. That doesn't mean school is definitely on.</p>
     <p>Before you roll over and go back to sleep, please check your school district's website.</p>
     <p>And if you do have the day off, get outside and enjoy the magic of a Minnesota snow day!</p>
   </details>
@@ -152,7 +152,7 @@ function popup(f) {
   const d = status.districts[f.id], p = f.properties;
   const web = /^https?:\/\//i.test(p.web) ? p.web : p.web ? 'https://' + p.web : '';
   return '<b>' + esc(p.name) + '</b><br>' + (d ? '<strong>' + esc(KINDS[d.status]) + '</strong><br>' + esc(d.text) +
-    '<br><small>' + (d.alert ? esc(status.source) + ' also lists: ' + esc(d.alert) : d.status === 'planned' ? 'From the days off calendar' : d.manual ? 'Entered by hand' : 'Listed by ' + esc(status.source) + (d.assumed ? '. No date was given, so this day is assumed.' : '')) + '</small>'
+    '<br><small>' + (d.alert ? esc(d.source || status.source) + ' also lists: ' + esc(d.alert) : d.status === 'planned' ? 'From the days off calendar' : d.manual ? 'Entered by hand' : 'Listed by ' + esc(d.source || status.source) + (d.assumed ? '. No date was given, so this day is assumed.' : '')) + '</small>'
     : !known() ? 'Closings have not loaded, so this district’s status is unknown.' : 'No alert reported. Check with the district to confirm.') +
     (web ? '<br><a target="_blank" rel="noopener" href="' + esc(web) + '">District website</a>' : '');
 }
